@@ -14,11 +14,13 @@ import (
 	wire "github.com/jeroenrinzema/psql-wire"
 	"github.com/jeroenrinzema/psql-wire/codes"
 	psqlerr "github.com/jeroenrinzema/psql-wire/errors"
-	"github.com/lib/pq/oid"
 )
 
 const (
 	ListenAddress = "0.0.0.0:5432"
+	// pgAdmin 9.20's oldest supported server is PostgreSQL 14. Used when Gabi
+	// does not return a server_version we can advertise on the wire.
+	defaultServerVersion = "14.0"
 )
 
 func main() {
@@ -26,12 +28,17 @@ func main() {
 	gabi := NewGabiClient(url)
 
 	handler := NewGabiPgProxy(gabi)
+	var srv *wire.Server
 	auth := wire.ClearTextPassword(func(username, password string) (bool, error) {
 		gabi.SetToken(password)
+		if v := gabi.ServerVersion(); v != "" {
+			srv.Version = v
+		}
 		return true, nil
 	})
 
-	srv, err := wire.NewServer(wire.SimpleQuery(handler.Handle))
+	var err error
+	srv, err = wire.NewServer(wire.SimpleQuery(handler.Handle), wire.Version(defaultServerVersion))
 	if err != nil {
 		panic(err)
 	}
@@ -85,6 +92,7 @@ func (g *GabiClient) Query(query string) (*Response, error) {
 	if err != nil {
 		return nil, err
 	}
+	defer res.Body.Close()
 	if res.StatusCode == http.StatusUnauthorized || res.StatusCode == http.StatusForbidden {
 		err := psqlerr.WithCode(errors.New("Gabi API returned status unauthorized code"), codes.InvalidPassword)
 		return nil, err
@@ -108,6 +116,14 @@ func (g *GabiClient) Query(query string) (*Response, error) {
 	log.Println(fmt.Sprintf("StatusCode: %d, Query: %s", res.StatusCode, query))
 	response.Result = Results{}
 	return response, nil
+}
+
+func (g *GabiClient) ServerVersion() string {
+	resp, err := g.Query("SELECT current_setting('server_version')")
+	if err != nil || len(resp.Result) < 2 || len(resp.Result[1]) < 1 {
+		return ""
+	}
+	return resp.Result[1][0]
 }
 
 func NewGabiClient(url string) *GabiClient {
@@ -134,35 +150,47 @@ func (h *GabiPgProxy) Handle(ctx context.Context, query string, writer wire.Data
 		log.Println("Gabi query returned an error", err)
 		return err
 	}
-	for i, res := range response.Result {
-		if i == 0 {
-			table := createTable(res)
-			writer.Define(table)
-			continue
+	if len(response.Result) == 0 {
+		return writer.Complete("OK")
+	}
+
+	headers := response.Result[0]
+	data := response.Result[1:]
+	table, rows := typedResult(headers, data)
+	if err := writer.Define(table); err != nil {
+		return err
+	}
+	for _, row := range rows {
+		if err := writer.Row(row); err != nil {
+			return err
 		}
-		row := toRow(res)
-		writer.Row(row)
 	}
 
 	return writer.Complete("OK")
 }
 
-func toRow(values []string) []any {
-	row := make([]any, len(values))
-	for i, v := range values {
-		row[i] = v
+func typedResult(headers []string, data Results) (wire.Columns, [][]any) {
+	kinds := inferColumnKinds(headers, data)
+	table := createTable(headers, kinds)
+	rows := make([][]any, len(data))
+	for i, values := range data {
+		rows[i] = convertRow(values, kinds)
 	}
-	return row
+	return table, rows
 }
 
-func createTable(headers []string) wire.Columns {
-	columns := wire.Columns{}
-	for _, header := range headers {
+func createTable(headers []string, kinds []colKind) wire.Columns {
+	columns := make(wire.Columns, 0, len(headers))
+	for i, header := range headers {
+		kind := kindText
+		if i < len(kinds) {
+			kind = kinds[i]
+		}
 		columns = append(columns, wire.Column{
 			Table:  0,
 			Name:   header,
-			Oid:    oid.T_text,
-			Width:  256,
+			Oid:    kind.oid(),
+			Width:  kind.width(),
 			Format: wire.TextFormat,
 		})
 	}
