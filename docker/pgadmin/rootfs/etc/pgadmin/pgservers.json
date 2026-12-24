@@ -7,7 +7,10 @@
             "Username": "gabi",
             "Host": "gabi-proxy",
             "SSLMode": "prefer",
-            "MaintenanceDB": "postgres"
+            "MaintenanceDB": "postgres",
+            "ConnectionParameters": {
+                "sslmode": "prefer"
+            }
         }
     }
 }

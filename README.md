@@ -28,5 +28,5 @@ As a username, a mock username is defined. As password, we will be prompted to i
 
 This software is not complete, and there are several known issues.
 
-* Version of pgadmin doesn't official support Postgresql versions < 13
+* pgAdmin 9.20 officially supports PostgreSQL 14 and newer. Older servers may return catalog errors.
 * Some features are not working as expected and might return errors

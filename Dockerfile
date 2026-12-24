@@ -4,7 +4,7 @@ USER root
 
 ADD . /app
 
-RUN cd /app && CGO_ENABLED=0 go build -ldflags='-extldflags=-static' -o=pggabi ./cmd/main.go
+RUN cd /app && CGO_ENABLED=0 go build -ldflags='-extldflags=-static' -o=pggabi ./cmd
 
 FROM registry.access.redhat.com/ubi8/ubi-minimal:8.7
 
